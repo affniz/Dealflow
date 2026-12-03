@@ -116,15 +116,36 @@ def warn_expiring(session: Session, now: datetime | None = None) -> tuple[int, i
         if not rows:
             continue  # revoked, or no longer due, since the list was made
         user = rows[0][1]
-        tokens = [token for token, _ in rows]
-        ids = [token.id for token in tokens]
-        if not send_email(user.email, *_expiry_email(tokens)):
-            failed += 1
+        # Claim the tokens before sending, and commit the claim: another run at the same time
+        # (a second worker, or one starting up) waits for this UPDATE and then finds nothing
+        # left to claim, instead of emailing the same person again. The check on
+        # expiry_warned_at belongs here, on the row being updated, so Postgres re-checks it once
+        # the other run commits.
+        claimed = set(
+            session.exec(
+                update(ApiToken)
+                .where(
+                    col(ApiToken.id).in_([token.id for token, _ in rows]),
+                    col(ApiToken.expiry_warned_at).is_(None),
+                )
+                .values(expiry_warned_at=now)
+                .returning(col(ApiToken.id))
+            ).scalars()
+        )
+        if not claimed:
+            continue  # another run is emailing them
+        # written before the commit, which makes the session reload these rows (see above)
+        email = (user.email, *_expiry_email([token for token, _ in rows if token.id in claimed]))
+        session.commit()
+        if send_email(*email):
+            sent += 1
             continue
-        # by id, so a token revoked while its email went out is simply skipped
-        session.exec(update(ApiToken).where(col(ApiToken.id).in_(ids)).values(expiry_warned_at=now))
-        session.commit()  # each person's, so a later failure doesn't email them twice
-        sent += 1
+        # not sent, so let go of them, and the next run tries again
+        session.exec(
+            update(ApiToken).where(col(ApiToken.id).in_(claimed)).values(expiry_warned_at=None)
+        )
+        session.commit()
+        failed += 1
     return sent, failed
 
 
