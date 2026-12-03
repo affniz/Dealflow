@@ -11,7 +11,7 @@ In a token's last week its owner hears about it twice over: Claude's tool result
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlmodel import Session, col, delete, select
+from sqlmodel import Session, col, delete, select, update
 
 from app.core.config import settings
 from app.core.security import API_TOKEN_PREFIX, hash_api_token
@@ -89,30 +89,40 @@ def warn_expiring(session: Session, now: datetime | None = None) -> tuple[int, i
     when it expires. Returns (emails sent, emails that couldn't be sent); those are tried again
     next time."""
     now = now or utcnow()
-    rows = session.exec(
-        select(ApiToken, User)
-        .join(User, col(User.id) == col(ApiToken.user_id))
-        .where(
-            col(ApiToken.expires_at) > now,
-            col(ApiToken.expires_at) <= now + WARN_BEFORE,
-            col(ApiToken.expiry_warned_at).is_(None),
-            col(ApiToken.last_used_at).is_not(None),
-            col(User.is_active).is_(True),
-        )
-        .order_by(col(ApiToken.expires_at))
+    due = (
+        col(ApiToken.expires_at) > now,
+        col(ApiToken.expires_at) <= now + WARN_BEFORE,
+        col(ApiToken.expiry_warned_at).is_(None),
+        col(ApiToken.last_used_at).is_not(None),
+        col(User.is_active).is_(True),
+    )
+    with_owner = select(ApiToken, User).join(User, col(User.id) == col(ApiToken.user_id))
+    people = session.exec(
+        select(User.id)
+        .join(ApiToken, col(ApiToken.user_id) == col(User.id))
+        .where(*due)
+        .distinct()
+        .order_by(col(User.id))
     ).all()
-    by_person: dict[int, tuple[User, list[ApiToken]]] = {}
-    for token, user in rows:
-        by_person.setdefault(user.id, (user, []))[1].append(token)  # type: ignore[arg-type]
 
     sent = failed = 0
-    for user, tokens in by_person.values():
+    for user_id in people:
+        # Each person's tokens are read just before their email, not all up front: someone may
+        # revoke a token while the emails before theirs go out (each can take a while), and the
+        # commits below make the session reload what it holds, which fails for a deleted row.
+        rows = session.exec(
+            with_owner.where(*due, col(User.id) == user_id).order_by(col(ApiToken.expires_at))
+        ).all()
+        if not rows:
+            continue  # revoked, or no longer due, since the list was made
+        user = rows[0][1]
+        tokens = [token for token, _ in rows]
+        ids = [token.id for token in tokens]
         if not send_email(user.email, *_expiry_email(tokens)):
             failed += 1
             continue
-        for t in tokens:
-            t.expiry_warned_at = now
-            session.add(t)
+        # by id, so a token revoked while its email went out is simply skipped
+        session.exec(update(ApiToken).where(col(ApiToken.id).in_(ids)).values(expiry_warned_at=now))
         session.commit()  # each person's, so a later failure doesn't email them twice
         sent += 1
     return sent, failed
