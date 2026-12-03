@@ -394,3 +394,31 @@ def test_a_token_revoked_while_the_emails_go_out_is_left_out(
     assert token_expiry_job(session) == {"emails_sent": 2}
     assert [to for _, [to] in _emails(smtp)] == ["first@example.com", "third@example.com"]
     assert token_expiry_job(session) == {"skipped": "No tokens expiring this week"}
+
+
+def test_two_runs_at_once_email_each_person_once(client, login, session, smtp, monkeypatch):
+    from app.services import api_tokens
+    from app.worker import token_expiry_job
+
+    smtp.enable()
+    for person in ("first", "second"):
+        _token(client, login(Role.agent, email=f"{person}@example.com"), person)
+        _expire_in(session, person, days=3)
+
+    send_email = api_tokens.send_email
+    other_run: list[dict[str, object]] = []
+
+    def second_run_while_sending(*args):
+        # a second worker runs the job while this one's first email is going out
+        if not other_run:
+            other_run.append({})  # its own emails go straight out
+            other = Session(session.connection(), join_transaction_mode="create_savepoint")
+            other_run[0] = token_expiry_job(other)
+        return send_email(*args)
+
+    monkeypatch.setattr(api_tokens, "send_email", second_run_while_sending)
+    first_run = token_expiry_job(session)
+
+    assert sorted(to for _, [to] in _emails(smtp)) == ["first@example.com", "second@example.com"]
+    # between them, the two runs sent one email to each person
+    assert first_run["emails_sent"] + other_run[0].get("emails_sent", 0) == 2  # type: ignore[operator]
