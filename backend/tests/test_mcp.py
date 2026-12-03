@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import anyio
-from sqlmodel import select
+from sqlmodel import Session, col, delete, select
 
 from app.core.config import settings
 from app.mcp_server import server
@@ -366,3 +366,31 @@ def test_expiry_emails_need_email_set_up_and_retry_failures(
 
     monkeypatch.setattr(api_tokens, "send_email", send_email)
     assert token_expiry_job(session) == {"emails_sent": 1}
+
+
+def test_a_token_revoked_while_the_emails_go_out_is_left_out(
+    client, login, session, smtp, monkeypatch
+):
+    from app.services import api_tokens
+    from app.worker import token_expiry_job
+
+    smtp.enable()
+    for person in ("first", "second", "third"):
+        _token(client, login(Role.agent, email=f"{person}@example.com"), person)
+        _expire_in(session, person, days=3)
+
+    send_email = api_tokens.send_email
+
+    def revoke_while_sending(*args):
+        # while the first email goes out, the first and second people each revoke theirs (in
+        # other requests): the first person's email has gone, the second's no longer applies
+        if len(_emails(smtp)) == 0:
+            other = Session(session.connection(), join_transaction_mode="create_savepoint")
+            other.exec(delete(ApiToken).where(col(ApiToken.name).in_(("first", "second"))))
+            other.commit()
+        return send_email(*args)
+
+    monkeypatch.setattr(api_tokens, "send_email", revoke_while_sending)
+    assert token_expiry_job(session) == {"emails_sent": 2}
+    assert [to for _, [to] in _emails(smtp)] == ["first@example.com", "third@example.com"]
+    assert token_expiry_job(session) == {"skipped": "No tokens expiring this week"}
