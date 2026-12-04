@@ -6,6 +6,37 @@ An agentic CRM for B2B sales teams: a FastAPI + PostgreSQL backend with Celery/R
 jobs, a React front end, and a Claude-powered Copilot that looks things up and prepares changes,
 with a person approving every change.
 
+## Demo
+
+Ask the Copilot about stalled deals, have it log a call and move a deal, then approve its
+proposals. The timeline marks each change "via Copilot":
+
+![Copilot answering a question and proposing changes that are approved](docs/media/copilot.gif)
+
+<details>
+<summary>More clips: the board, the agent inbox, the dashboard, roles</summary>
+
+**Pipeline board and deal page**: drag a deal between stages, show stalled deals only, open a
+deal's stage bar and timeline.
+
+![Pipeline board and deal page](docs/media/board_and_deal.gif)
+
+**Agent inbox**: approve or reject the morning pipeline agent's and the Copilot's suggestions,
+next to the agent's note on each stalled deal.
+
+![Agent inbox](docs/media/agent_inbox.gif)
+
+**Dashboard and AI usage**: forecast, lost reasons and stalled deals; spend per question, per
+deal review, per person and per model.
+
+![Dashboard and AI usage](docs/media/dashboard_ai_usage.gif)
+
+**Roles**: an agent sees only their own deals; a viewer gets no edit controls.
+
+![Agent and viewer views](docs/media/roles.gif)
+
+</details>
+
 ## Features
 
 **Core**
