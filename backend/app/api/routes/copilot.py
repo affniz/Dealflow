@@ -1,10 +1,10 @@
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy import func
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, delete, select, update
 
 from app.agent import copilot, turns
 from app.agent.proposals import decide
@@ -17,6 +17,7 @@ from app.models import (
     AgentProposalPublic,
     AgentRun,
     AgentRunPublic,
+    AIUsage,
     ChatItem,
     ConversationSummary,
     ConversationView,
@@ -275,6 +276,25 @@ def read_conversation(
     session: SessionDep, user: CurrentUser, conversation_id: int
 ) -> ConversationView:
     return _view(session, _own_conversation(session, user, conversation_id))
+
+
+@router.delete("/copilot/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation(session: SessionDep, user: CurrentUser, conversation_id: int) -> Response:
+    """Delete one of your chats for good, with the suggestions made in it (changes already
+    approved stay). What it cost stays in the AI usage ledger."""
+    conv = _own_conversation(session, user, conversation_id, lock=True)
+    if conv.turn_started_at is not None and not turns.is_stale(conv):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Copilot is still answering in this chat. Delete it when it's done.",
+        )
+    session.exec(delete(AgentProposal).where(col(AgentProposal.conversation_id) == conv.id))
+    session.exec(
+        update(AIUsage).where(col(AIUsage.conversation_id) == conv.id).values(conversation_id=None)
+    )
+    session.delete(conv)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/proposals", response_model=list[AgentProposalPublic])

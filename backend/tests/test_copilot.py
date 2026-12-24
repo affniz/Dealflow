@@ -125,6 +125,35 @@ def test_follow_up_turn_appends_to_history(client, login, claude):
     assert [c["title"] for c in listed] == ["Hello"]
 
 
+def test_deleting_a_chat(client, login, claude, session, stages):
+    h, other = login(Role.agent), login(Role.agent)
+    d = _deal(client, h, stages[0], title="Annual licence")
+    propose = tool_call(
+        "propose_move_stage", {"deal_id": d["id"], "stage_id": stages[1], "reason": "They agreed"}
+    )
+    claude.script = [propose, say("Proposed it.")]
+    conv = _ask(client, h, "Move it on").json()
+    assert len(conv["proposals"]) == 1
+    url = f"{API}/copilot/conversations/{conv['id']}"
+    calls = len(session.exec(select(AIUsage)).all())
+
+    assert client.delete(url, headers=other).status_code == 404
+    row = session.get(AgentConversation, conv["id"])
+    row.turn_started_at = utcnow()  # still answering
+    session.add(row)
+    session.commit()
+    assert client.delete(url, headers=h).status_code == 409
+    row.turn_started_at = None
+    session.add(row)
+    session.commit()
+
+    assert client.delete(url, headers=h).status_code == 204
+    assert client.get(url, headers=h).status_code == 404
+    assert client.get(f"{API}/proposals", headers=h).json() == []
+    ledger = session.exec(select(AIUsage)).all()
+    assert len(ledger) == calls and all(u.conversation_id is None for u in ledger)
+
+
 def test_proposal_needs_approval_then_applies_via_copilot(client, login, claude, stages):
     h = login(Role.agent)
     d = _deal(client, h, stages[0], title="Annual licence")

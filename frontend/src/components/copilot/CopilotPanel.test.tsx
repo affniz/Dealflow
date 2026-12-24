@@ -32,7 +32,10 @@ function renderPanel(conversation: () => ConversationView, sent: ConversationVie
     "GET /api/v1/usage/me": { json: { cost_usd: "0", budget_usd: null } },
     "GET /api/v1/settings/ai": { status: 403, json: { detail: "Admins only" } },
     "POST /api/v1/copilot/messages": { status: 202, json: sent },
-    "GET /api/v1/copilot/conversations": { json: [] },
+    "GET /api/v1/copilot/conversations": {
+      json: [{ id: 3, title: "How is Fleet tracking?", updated_at: "2026-11-24T10:00:00Z" }],
+    },
+    "DELETE /api/v1/copilot/conversations/3": { status: 204 },
     "GET /api/v1/copilot/conversations/3": () => Response.json(conversation()),
     "GET /api/v1/proposals": { json: [] },
   })
@@ -103,5 +106,19 @@ describe("CopilotPanel", () => {
       "Copilot couldn't reach Claude just now. Try again.",
     )
     await waitFor(() => expect(box).toHaveValue("How is Fleet tracking?"))
+  })
+
+  it("deletes a chat once that's confirmed", async () => {
+    const { user, api } = renderPanel(() => view({}), view({}))
+    const deletes = () => api.calls.filter((c) => c.method === "DELETE").map((c) => c.path)
+
+    await user.click(screen.getByRole("button", { name: "Recent chats" }))
+    await user.click(
+      await screen.findByRole("button", { name: "Delete chat: How is Fleet tracking?" }),
+    )
+    expect(deletes()).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Delete chat" }))
+    await waitFor(() => expect(deletes()).toEqual(["/api/v1/copilot/conversations/3"]))
+    await waitFor(() => expect(screen.queryByText("Delete this chat?")).not.toBeInTheDocument())
   })
 })

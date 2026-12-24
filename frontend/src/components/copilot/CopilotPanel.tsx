@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowUp, CircleAlert, History, Plus, Search, Sparkles, X } from "lucide-react"
+import { ArrowUp, CircleAlert, History, Plus, Search, Sparkles, Trash2, X } from "lucide-react"
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react"
 import { useMatch } from "react-router-dom"
 
 import {
   copilotCopilotStatusOptions,
+  copilotDeleteConversationMutation,
   copilotListConversationsOptions,
   copilotReadConversationOptions,
   copilotSendMessageMutation,
@@ -12,15 +13,17 @@ import {
   settingsReadAiSettingsOptions,
   usageMyUsageOptions,
 } from "@/client/@tanstack/react-query.gen"
-import type { AgentProposalPublic, ConversationView } from "@/client/types.gen"
+import type { AgentProposalPublic, ConversationSummary, ConversationView } from "@/client/types.gen"
 import { RichText } from "@/components/copilot/RichText"
 import { ProposalCard } from "@/components/copilot/ProposalCard"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/card"
+import { ConfirmDialog } from "@/components/ui/confirm"
 import { apiErrorMessage, invalidate } from "@/lib/api"
 import { permissions, useAuth } from "@/lib/auth"
 import { formatUsd } from "@/lib/money"
 import { readStorage, writeStorage } from "@/lib/storage"
+import { useToast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
 
 const SUGGESTIONS = [
@@ -37,6 +40,7 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
   const { user } = useAuth()
   const { canWrite, isAdmin } = permissions(user)
   const queryClient = useQueryClient()
+  const toast = useToast()
   const storageKey = `dealflow.copilot.${user?.id}`
   const [conversationId, setConversationId] = useState<number | null>(() => {
     const saved = Number(readStorage(storageKey))
@@ -46,6 +50,7 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
   const [pendingText, setPendingText] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showHistory, setShowHistory] = useState(false)
+  const [deleting, setDeleting] = useState<ConversationSummary | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -100,6 +105,20 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
     onSettled: () => setPendingText(null),
   })
 
+  const remove = useMutation({
+    ...copilotDeleteConversationMutation(),
+    onSuccess: (_data, vars) => {
+      if (vars.path.conversation_id === conversationId) {
+        setConversationId(null)
+        writeStorage(storageKey, null)
+        setError(null)
+      }
+      invalidate(queryClient, "copilotListConversations", "copilotListProposals")
+    },
+    onError: (e) => toast(apiErrorMessage(e, "Couldn't delete the chat"), "error"),
+    onSettled: () => setDeleting(null),
+  })
+
   // When an answer finishes: its suggestions and cost show elsewhere too. If it failed, say why
   // and put the message back in the box to send again.
   const wasRunning = useRef(false)
@@ -124,7 +143,9 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
 
   useEffect(() => {
     if (!open) return
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose()
+    // Escape in the "Delete this chat?" dialog closes only that
+    const onKey = (e: globalThis.KeyboardEvent) =>
+      e.key === "Escape" && !document.querySelector("dialog[open]") && onClose()
     window.addEventListener("keydown", onKey)
     inputRef.current?.focus()
     return () => window.removeEventListener("keydown", onKey)
@@ -207,23 +228,43 @@ export function CopilotPanel({ open, onClose }: { open: boolean; onClose: () => 
             <Spinner className="m-2" />
           ) : conversations.data?.length ? (
             conversations.data.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => selectConversation(c.id)}
-                className={cn(
-                  "block w-full truncate rounded-md px-3 py-2 text-left text-sm hover:bg-muted",
-                  c.id === conversationId && "bg-brand-50 text-brand-700",
-                )}
-              >
-                {c.title}
-              </button>
+              <div key={c.id} className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => selectConversation(c.id)}
+                  className={cn(
+                    "min-w-0 flex-1 truncate rounded-md px-3 py-2 text-left text-sm hover:bg-muted",
+                    c.id === conversationId && "bg-brand-50 text-brand-700",
+                  )}
+                >
+                  {c.title}
+                </button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Delete chat: ${c.title}`}
+                  title="Delete chat"
+                  onClick={() => setDeleting(c)}
+                >
+                  <Trash2 />
+                </Button>
+              </div>
             ))
           ) : (
             <p className="p-2 text-sm text-ink-faint">No chats yet.</p>
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        onConfirm={() => deleting && remove.mutate({ path: { conversation_id: deleting.id } })}
+        busy={remove.isPending}
+        title="Delete this chat?"
+        description={`“${deleting?.title}” and its suggestions are deleted for good. Changes you already approved stay.`}
+        confirmLabel="Delete chat"
+      />
 
       <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
         {!enabled ? (

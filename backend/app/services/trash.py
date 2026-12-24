@@ -19,6 +19,7 @@ from app.models import (
     Activity,
     AgentProposal,
     AgentRun,
+    AIUsage,
     Company,
     Contact,
     Deal,
@@ -163,15 +164,22 @@ def restore(session: Session, user: User, record_type: str, record_id: int) -> N
 
 
 def purge(session: Session, record_type: str, record_id: int) -> None:
-    """Delete a record for good: its history goes, and other records lose the link to it.
+    """Delete a record for good: its history goes, and other records lose the link to it. A
+    deal's agent reviews and suggestions go too, since they quote it at length; what those
+    calls cost stays in the AI usage ledger.
     Doesn't commit. (Bulk UPDATE/DELETE statements, so rows in the trash are included.)"""
     model = MODELS[record_type]
     if record_type == "deal":
         session.exec(delete(DealEvent).where(col(DealEvent.deal_id) == record_id))
-        for linked in (AgentRun, AgentProposal, Activity):  # keep them, minus the link
-            session.exec(
-                update(linked).where(col(linked.deal_id) == record_id).values(deal_id=None)
-            )
+        runs = select(AgentRun.id).where(AgentRun.deal_id == record_id)
+        session.exec(delete(AgentProposal).where(col(AgentProposal.deal_id) == record_id))
+        for of_run in (AgentProposal, AIUsage):  # a review can suggest things for other deals
+            session.exec(update(of_run).where(col(of_run.run_id).in_(runs)).values(run_id=None))
+        session.exec(delete(AgentRun).where(col(AgentRun.deal_id) == record_id))
+        # activities stay, minus the link
+        session.exec(
+            update(Activity).where(col(Activity.deal_id) == record_id).values(deal_id=None)
+        )
     elif record_type == "contact":
         for to_contact in (Deal, Activity):
             session.exec(
