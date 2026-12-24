@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
 
@@ -223,6 +224,49 @@ def test_one_failure_doesnt_stop_the_others(session, claude, team):
     assert failed.deal_id == team["a"]["id"] and "overloaded" in failed.error
     # nothing half-done was kept for the failed deal
     assert [p.deal_id for p in _proposals(session)] == [team["b"]["id"]]
+
+
+def test_a_failed_review_is_tried_again_after_the_other_deals(session, claude, team, monkeypatch):
+    def down(request):
+        raise RuntimeError("Claude is down")
+
+    good, claude.respond = claude.respond, down
+    monkeypatch.setattr(pipeline.settings, "PIPELINE_REVIEW_MAX_DEALS", 1)
+    assert review_stalled_deals(session, claude).failed == 1  # Alice's, stalled the longest
+
+    claude.respond = good
+    assert [d.id for d in pipeline.deals_to_review(session, 10)] == [
+        team["b"]["id"],
+        team["a"]["id"],
+    ]
+    assert review_stalled_deals(session, claude).reviewed == 1
+    assert review_stalled_deals(session, claude).reviewed == 1  # and now Alice's
+    assert review_stalled_deals(session, claude).reviewed == 0
+
+
+def test_a_morning_review_that_got_nothing_done_is_tried_again(session, monkeypatch):
+    from app import worker
+
+    monkeypatch.setattr(worker, "Session", lambda _: nullcontext(session))
+    monkeypatch.setattr(worker, "get_client", lambda: object())
+    monkeypatch.setattr(worker.settings, "PIPELINE_REVIEW_HOUR", 0)
+    outcomes: list[dict[str, object] | Exception] = []
+
+    def review() -> dict[str, object]:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(worker, "pipeline_review_task", review)
+    ask = worker.pipeline_review_if_due_task
+
+    outcomes[:] = [{"reviewed": 0, "failed": 2}, RuntimeError("no database"), {"reviewed": 1}]
+    assert ask()["failed"] == 2
+    with pytest.raises(RuntimeError):
+        ask()
+    assert ask() == {"reviewed": 1}
+    assert ask() == {"skipped": "Not due"}
 
 
 def test_run_limit_and_lock(session, claude, team, engine, monkeypatch):

@@ -145,8 +145,10 @@ Agents see only their own numbers everywhere; owners, admins and viewers see the
   the agent's notes; approve or reject there or on the deal page. Admins can see everyone's and
   start a review on demand
 - Bounded by design: a cap on deals per run and model calls per deal, deals with pending
-  suggestions or a review in the last 3 days are skipped, one failed deal doesn't stop the run,
-  and a database lock stops two workers reviewing at once
+  suggestions or a review in the last 3 days are skipped, one failed deal doesn't stop the run
+  (and is tried again in the next one), and a database lock stops two workers reviewing at once.
+  A morning when every review failed, because Claude was down, is tried again the next hour, up
+  to three times that day
 - Suggestions don't wait forever: one nobody decides on within `PIPELINE_SUGGESTION_DAYS` (7)
   expires, and so does one whose deal was closed or now belongs to someone else (checked every
   hour). Its deal then comes up for review again, and the agent is told which of its earlier

@@ -21,7 +21,7 @@ from app.core.monitoring import init_sentry
 from app.demo_data import refresh
 from app.services import jobs
 from app.services.api_tokens import purge_expired_tokens, warn_expiring
-from app.services.daily import claim_daily_run
+from app.services.daily import allow_retry, claim_daily_run
 from app.services.rotting import check_rotting
 from app.services.trash import purge_expired
 
@@ -169,13 +169,27 @@ def demo_refresh_task() -> dict[str, object]:
 @celery_app.task(name="dealflow.pipeline_review_if_due")
 def pipeline_review_if_due_task() -> dict[str, object]:
     """The morning review, if it hasn't run today and it's past PIPELINE_REVIEW_HOUR.
-    Asked every hour, so only a review that actually starts is recorded."""
+    Asked every hour, so only a review that actually starts is recorded. One that got nothing
+    done is tried again the next hour, a few times a day at most (app.services.daily)."""
     if get_client() is None:
         return {"skipped": "AI is not configured"}
     with Session(engine) as session:
         if not claim_daily_run(session, REVIEW_KEY, settings.PIPELINE_REVIEW_HOUR):
             return {"skipped": "Not due"}
-    return pipeline_review_task()
+    try:
+        result = pipeline_review_task()
+    except Exception:
+        _retry_review()
+        raise
+    if result.get("failed") and not result.get("reviewed"):  # every deal: Claude is down, say
+        _retry_review()
+    return result
+
+
+def _retry_review() -> None:
+    with Session(engine) as session:
+        if allow_retry(session, REVIEW_KEY):
+            log.info("The morning review got nothing done; it will be tried again next hour")
 
 
 @celery_app.task(name="dealflow.pipeline_review")
