@@ -16,7 +16,7 @@ from app.models import (
     Stage,
     User,
 )
-from app.services.daily import claim_daily_run
+from app.services.daily import allow_retry, claim_daily_run
 
 
 def count(session: Session, model: type) -> int:
@@ -98,3 +98,13 @@ def test_daily_job_runs_once_a_day_from_its_hour(session):
     assert not claim_daily_run(session, "job", 7, now=at(20, 10))  # once
     assert not claim_daily_run(session, "job", 7, now=at(21, 3))
     assert claim_daily_run(session, "job", 7, now=at(21, 7))  # the next day
+
+    # a run that got nothing done may go again, three times a day in all
+    assert allow_retry(session, "job")
+    assert claim_daily_run(session, "job", 7, now=at(21, 8))
+    assert not claim_daily_run(session, "job", 7, now=at(21, 9))
+    assert allow_retry(session, "job")
+    assert claim_daily_run(session, "job", 7, now=at(21, 10))
+    assert not allow_retry(session, "job")
+    assert not claim_daily_run(session, "job", 7, now=at(21, 11))
+    assert claim_daily_run(session, "job", 7, now=at(22, 7))  # a fresh start

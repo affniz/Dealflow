@@ -77,10 +77,20 @@ class ReviewSummary:
 
 
 def deals_to_review(session: Session, limit: int) -> list[Deal]:
-    """Stalled open deals with an active owner, not reviewed recently and with nothing pending."""
+    """Stalled open deals with an active owner, not reviewed recently and with nothing pending.
+
+    A review that failed (Claude was down, say) doesn't count as one, so the next run tries the
+    deal again, after the others: one that always fails can't use up every run's limit."""
     cutoff = utcnow() - timedelta(days=settings.PIPELINE_REVIEW_COOLDOWN_DAYS)
     recently_reviewed = select(AgentRun.deal_id).where(
         AgentRun.kind == KIND,
+        AgentRun.status == RunStatus.completed,
+        col(AgentRun.created_at) >= cutoff,
+        col(AgentRun.deal_id).is_not(None),
+    )
+    recently_failed = select(AgentRun.deal_id).where(
+        AgentRun.kind == KIND,
+        AgentRun.status == RunStatus.failed,
         col(AgentRun.created_at) >= cutoff,
         col(AgentRun.deal_id).is_not(None),
     )
@@ -100,7 +110,11 @@ def deals_to_review(session: Session, limit: int) -> list[Deal]:
             col(Deal.id).not_in(recently_reviewed),
             col(Deal.id).not_in(pending),
         )
-        .order_by(col(Deal.rotting_since), col(Deal.id))
+        .order_by(
+            col(Deal.id).in_(recently_failed),  # false sorts first
+            col(Deal.rotting_since),
+            col(Deal.id),
+        )
         .limit(limit)
     )
     return list(session.exec(stmt).all())
