@@ -21,7 +21,11 @@ COOKIE_PATH = settings.API_V1_STR
 
 
 def client_ip(request: Request) -> str:
-    # behind a proxy, uvicorn --proxy-headers has already put the visitor's address here
+    if settings.CLIENT_IP_HEADER:
+        if address := request.headers.get(settings.CLIENT_IP_HEADER, "").strip():
+            return address
+    # behind a proxy on a private network, uvicorn --proxy-headers (scripts/start.sh) has
+    # already put the visitor's address here
     return request.client.host if request.client else "unknown"
 
 

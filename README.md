@@ -304,6 +304,11 @@ docker run -p 8000:8000 -e SECRET_KEY=... -e FIRST_OWNER_PASSWORD=... \
   -e DATABASE_URL=postgresql://... -e REDIS_URL=redis://... dealflow
 ```
 
+The sign-in limits count by visitor address. Behind a proxy on a private network that works as
+is (`FORWARDED_ALLOW_IPS` names other proxies to trust). Behind a public one such as Cloudflare,
+set `CLIENT_IP_HEADER` to the header it always overwrites (`CF-Connecting-IP`; `render.yaml`
+does); never to one visitors can set themselves.
+
 It refuses to start in production with the development `SECRET_KEY` or owner password, and it
 accepts the `postgres://` URLs hosts hand out.
 

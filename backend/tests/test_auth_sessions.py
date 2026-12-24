@@ -1,12 +1,17 @@
 """Sign-in sessions (revocable, cookie for the browser) and limits on password guessing."""
 
+import re
 from datetime import timedelta
+from pathlib import Path
 
 import jwt
+from fastapi.testclient import TestClient
 from sqlmodel import col, select
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import settings
 from app.core.security import ALGORITHM
+from app.main import app
 from app.models import AuthSession, LoginFailure, Role, utcnow
 from tests.conftest import API, PASSWORD
 
@@ -65,6 +70,54 @@ def test_guessing_across_many_emails_is_limited_per_address(client, monkeypatch)
     for i in range(4):  # unknown emails count too
         assert sign_in(client, f"nobody{i}@example.com", "x").status_code == 400
     assert sign_in(client, "nobody9@example.com", "x").status_code == 429
+
+
+def _trusted_proxies() -> str:
+    """The default in scripts/start.sh, so this tests what's deployed."""
+    script = (Path(__file__).parents[1] / "scripts" / "start.sh").read_text()
+    assert '--forwarded-allow-ips "$proxies"' in script
+    match = re.search(r"FORWARDED_ALLOW_IPS:-([^}]+)}", script)
+    assert match
+    return match[1]
+
+
+def test_a_made_up_forwarded_address_doesnt_reset_the_limit(client, monkeypatch):
+    monkeypatch.setattr(settings, "LOGIN_MAX_FAILURES", 3)
+    proxied = TestClient(
+        ProxyHeadersMiddleware(app, trusted_hosts=_trusted_proxies()),  # type: ignore[arg-type]
+        client=("10.0.0.5", 1234),  # the host's load balancer
+    )
+
+    def attempt(forwarded: str) -> int:
+        return proxied.post(
+            f"{API}/login/access-token",
+            data={"username": "a@example.com", "password": "wrong"},
+            headers={"X-Forwarded-For": forwarded},
+        ).status_code
+
+    # the visitor sends a new made-up address each time; the proxy adds the real one after it
+    codes = [attempt(f"198.51.100.{i}, 203.0.113.9") for i in range(4)]
+    assert codes == [400, 400, 400, 429]
+    assert attempt("203.0.113.10") == 400  # someone else, through the same proxy
+
+
+def test_the_address_can_come_from_a_header_the_proxy_overwrites(client, monkeypatch):
+    monkeypatch.setattr(settings, "LOGIN_MAX_FAILURES", 2)
+
+    def attempt(**headers: str) -> int:
+        return client.post(
+            f"{API}/login/access-token",
+            data={"username": "a@example.com", "password": "wrong"},
+            headers={k.replace("_", "-"): v for k, v in headers.items()},
+        ).status_code
+
+    # not set up: the header is only something the visitor wrote
+    assert [attempt(CF_Connecting_IP=f"203.0.113.{i}") for i in range(3)] == [400, 400, 429]
+
+    monkeypatch.setattr(settings, "CLIENT_IP_HEADER", "CF-Connecting-IP")
+    assert [attempt(CF_Connecting_IP="203.0.113.9") for _ in range(3)] == [400, 400, 429]
+    assert attempt(CF_Connecting_IP="203.0.113.10") == 400
+    assert attempt() == 429  # missing: back to the connection's address, already waiting
 
 
 # ------------------------------------------------------------------ ending sessions

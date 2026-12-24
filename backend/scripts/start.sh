@@ -9,8 +9,12 @@ case "${DEMO_MODE:-}" in
   true | True | 1) python -m app.demo_data --refresh ;;
 esac
 
+# Which proxies may say who the visitor is (X-Forwarded-For): only ones on a private network, as
+# a host's own load balancer is. Trusting every address ('*') would take the first one in that
+# header, which the visitor can write themselves to dodge the sign-in limits.
+proxies="${FORWARDED_ALLOW_IPS:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
 server=(uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}"
-  --proxy-headers --forwarded-allow-ips '*' --no-access-log)
+  --proxy-headers --forwarded-allow-ips "$proxies" --no-access-log)
 
 if [ "${RUN_WORKER:-true}" != "true" ]; then
   exec "${server[@]}"
