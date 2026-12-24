@@ -4340,6 +4340,36 @@ export type CopilotListConversationsResponses = {
 
 export type CopilotListConversationsResponse = CopilotListConversationsResponses[keyof CopilotListConversationsResponses];
 
+export type CopilotDeleteConversationData = {
+    body?: never;
+    path: {
+        /**
+         * Conversation Id
+         */
+        conversation_id: number;
+    };
+    query?: never;
+    url: '/api/v1/copilot/conversations/{conversation_id}';
+};
+
+export type CopilotDeleteConversationErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CopilotDeleteConversationError = CopilotDeleteConversationErrors[keyof CopilotDeleteConversationErrors];
+
+export type CopilotDeleteConversationResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type CopilotDeleteConversationResponse = CopilotDeleteConversationResponses[keyof CopilotDeleteConversationResponses];
+
 export type CopilotReadConversationData = {
     body?: never;
     path: {

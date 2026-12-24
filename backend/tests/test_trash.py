@@ -6,7 +6,18 @@ from datetime import timedelta
 from sqlmodel import select
 
 from app.core.config import settings
-from app.models import Activity, Deal, DealEvent, Role, utcnow
+from app.models import (
+    Activity,
+    AgentProposal,
+    AgentRun,
+    AIUsage,
+    Deal,
+    DealEvent,
+    Role,
+    RunStatus,
+    User,
+    utcnow,
+)
 from app.services.rotting import check_rotting
 from app.services.trash import purge_expired
 from tests.conftest import API
@@ -130,6 +141,54 @@ def test_deleting_for_good(client, login, stages, session):
     assert session.get(Activity, note["id"]).deal_id is None  # the note stays, unlinked
     assert restore(client, admin, "deal", deal["id"]).status_code == 404
     assert [i["type"] for i in get(client, admin, "trash").json()] == ["contact"]
+
+
+def test_deleting_a_deal_for_good_takes_what_the_ai_wrote_about_it(client, login, stages, session):
+    h = login(Role.agent, "ai@example.com")
+    user_id = session.exec(select(User.id).where(User.email == "ai@example.com")).one()
+    _, _, deal, _ = setup_records(client, h, stages[0])
+    kept = post(client, h, "deals", {"title": "Kept", "value": 1, "stage_id": stages[0]})
+    runs = {}
+    for did in (deal["id"], kept["id"]):
+        run = AgentRun(
+            kind="pipeline_review",
+            deal_id=did,
+            user_id=user_id,
+            status=RunStatus.completed,
+            summary="Rohan is waiting",
+            messages=[{"role": "user", "content": "Annual licence"}],
+        )
+        session.add(run)
+        session.flush()
+        runs[did] = run.id
+        session.add(
+            AIUsage(feature="pipeline_agent", turn_id=str(did), run_id=run.id, model="claude-x")
+        )
+    # the review of the deleted deal also suggested something for the other one
+    for did in (deal["id"], kept["id"]):
+        session.add(
+            AgentProposal(
+                source="pipeline_agent",
+                user_id=user_id,
+                run_id=runs[deal["id"]],
+                deal_id=did,
+                action="mark_won",
+                summary="Mark it won",
+            )
+        )
+    session.commit()
+
+    delete(client, h, f"deals/{deal['id']}")
+    later = utcnow() + timedelta(days=settings.TRASH_DAYS, minutes=1)
+    assert purge_expired(session, now=later)["deal"] == 1
+    session.expire_all()
+    assert [r.deal_id for r in session.exec(select(AgentRun))] == [kept["id"]]
+    assert [(p.deal_id, p.run_id) for p in session.exec(select(AgentProposal))] == [
+        (kept["id"], None)
+    ]
+    # the cost still counts toward the budgets
+    ledger = session.exec(select(AIUsage).order_by(AIUsage.id)).all()
+    assert [u.run_id for u in ledger] == [None, runs[kept["id"]]]
 
 
 def test_the_trash_empties_itself_after_its_time(client, login, stages, session):

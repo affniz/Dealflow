@@ -49,7 +49,8 @@ deal review, per person and per model.
   (`GET /contacts/{id}/history`, `GET /companies/{id}/history`)
 - Recently deleted: deleting a deal, contact, company or activity moves it to the trash, where
   it can be restored with its history and links for `TRASH_DAYS` (30); then the worker deletes
-  it for good. Admins can also delete one for good sooner
+  it for good, along with the AI's reviews of it and suggestions for it. Admins can also delete
+  one for good sooner
 - Custom fields on contacts, companies and deals (stored as JSON)
 - Four roles: **owner**, **admin** (all records, settings, users),
   **agent** (their own deals and activities, plus the team's shared companies and contacts,
@@ -117,6 +118,8 @@ Agents see only their own numbers everywhere; owners, admins and viewers see the
   cards you approve or reject, in the chat or on the deal page; approved changes show
   "via Copilot" on the timeline
 - Viewers can ask questions but can't change anything
+- Chats are kept until you delete them, under **Recent chats**. A chat isn't edited when a
+  record it mentions is deleted, so delete the chat too if it must go
 
 **Claude over MCP**
 - Dealflow is an [MCP](https://modelcontextprotocol.io) server at `/mcp`, so Claude Code,
