@@ -7,6 +7,7 @@ own rows (and deletes them afterwards) instead of running in a rolled-back trans
 import threading
 import time
 import uuid
+from datetime import date
 
 import pytest
 from fastapi import HTTPException
@@ -14,6 +15,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session, col, delete, select
 
 from app.agent import proposals
+from app.agent.tools import ToolContext, ToolError, UpdateDeal, propose_update_deal
 from app.models import (
     Activity,
     AgentProposal,
@@ -25,6 +27,7 @@ from app.models import (
     Stage,
     User,
 )
+from tests.conftest import API
 
 
 @pytest.fixture
@@ -107,3 +110,57 @@ def test_two_simultaneous_approvals_apply_the_change_once(engine, committed_prop
     with Session(engine) as s:
         notes = s.exec(select(Activity).where(Activity.owner_id == ids["user"])).all()
         assert len(notes) == 1
+
+
+@pytest.fixture
+def deal_and_user(client, login, session, stages):  # noqa: ANN001, ANN201
+    h = login(Role.agent, "values@example.com")
+    r = client.post(f"{API}/deals", headers=h, json={"title": "Big one", "stage_id": stages[0]})
+    user = session.exec(select(User).where(User.email == "values@example.com")).one()
+    return h, r.json()["id"], user
+
+
+@pytest.mark.parametrize("value", ["1000000000000", "99999999999999999", "NaN", "Infinity", "-1"])
+def test_a_value_a_deal_cant_have_isnt_proposed(session, deal_and_user, value):  # noqa: ANN001
+    _, deal_id, user = deal_and_user
+    ctx = ToolContext(session=session, user=user, source="copilot")
+    inp = UpdateDeal(
+        deal_id=deal_id, title=None, value=value, expected_close_date=None, reason="They asked"
+    )
+    with pytest.raises(ToolError, match="value"):
+        propose_update_deal(ctx, inp)
+
+
+def test_approving_applies_the_largest_value_and_date(client, session, deal_and_user):  # noqa: ANN001
+    h, deal_id, user = deal_and_user
+    ctx = ToolContext(session=session, user=user, source="copilot")
+    inp = UpdateDeal(
+        deal_id=deal_id,
+        title=None,
+        value="999999999999.99",
+        expected_close_date=date(2027, 1, 15),
+        reason="They asked",
+    )
+    made = propose_update_deal(ctx, inp)
+    r = client.post(f"{API}/proposals/{made['proposal_id']}/approve", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    deal = client.get(f"{API}/deals/{deal_id}", headers=h).json()
+    assert (deal["value"], deal["expected_close_date"]) == ("999999999999.99", "2027-01-15")
+
+
+def test_approving_an_impossible_value_marks_it_failed(client, session, deal_and_user):  # noqa: ANN001
+    """One proposed before the limit was checked: say why, rather than crash."""
+    h, deal_id, user = deal_and_user
+    p = AgentProposal(
+        source="copilot",
+        user_id=user.id,
+        deal_id=deal_id,
+        action="update_deal",
+        params={"value": "99999999999999999.00"},
+        summary="Change the value",
+    )
+    session.add(p)
+    session.commit()
+    r = client.post(f"{API}/proposals/{p.id}/approve", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "failed" and "value" in r.json()["error"]

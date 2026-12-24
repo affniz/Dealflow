@@ -4,6 +4,7 @@ action layer as the approving person, so their access rules apply at that moment
 from datetime import timedelta
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 from sqlmodel import Session, col, select
 
 from app.core.config import settings
@@ -12,6 +13,7 @@ from app.models import (
     AgentProposal,
     Deal,
     DealStatus,
+    DealUpdate,
     ProposalStatus,
     Role,
     User,
@@ -32,7 +34,12 @@ def _apply(session: Session, p: AgentProposal, user: User) -> None:
     if p.action == "move_stage":
         actions.update_deal(session, user, p.deal_id, {"stage_id": params["stage_id"]}, via=via)  # type: ignore[arg-type]
     elif p.action == "update_deal":
-        actions.update_deal(session, user, p.deal_id, params, via=via)  # type: ignore[arg-type]
+        try:  # as the REST API checks them, and with real dates and decimals, not strings
+            data = DealUpdate.model_validate(params).model_dump(exclude_unset=True)
+        except ValidationError as exc:
+            problem = "; ".join(f"{e['loc'][0]}: {e['msg']}" for e in exc.errors())
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problem) from None
+        actions.update_deal(session, user, p.deal_id, data, via=via)  # type: ignore[arg-type]
     elif p.action == "mark_won":
         actions.mark_won(session, user, p.deal_id, via=via)  # type: ignore[arg-type]
     elif p.action == "mark_lost":
