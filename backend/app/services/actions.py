@@ -29,6 +29,7 @@ from app.models import (
     User,
     utcnow,
 )
+from app.services.rotting import close_reminders
 from app.services.trash import changes, snapshot
 
 
@@ -125,6 +126,7 @@ def update_deal(
         deal.pipeline_id = stage.pipeline_id
         deal.stage_changed_at = deal.updated_at = utcnow()
         deal.rotting_since = None
+        close_reminders(session, deal)
 
     before = snapshot(deal)
     changed = apply_update(session, deal, user, data)
@@ -142,6 +144,7 @@ def mark_won(session: Session, user: User, deal_id: int, via: str | None = None)
     deal.status = DealStatus.won
     deal.closed_at = deal.updated_at = utcnow()
     deal.rotting_since = None
+    close_reminders(session, deal)
     _log(session, deal, user, "won", via, value=str(deal.value))
     return _commit(session, deal)
 
@@ -166,6 +169,7 @@ def mark_lost(
     deal.lost_note = note
     deal.closed_at = deal.updated_at = utcnow()
     deal.rotting_since = None
+    close_reminders(session, deal)
     _log(session, deal, user, "lost", via, reason_id=reason.id, reason=reason.label, note=note)
     return _commit(session, deal)
 

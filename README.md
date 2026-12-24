@@ -71,7 +71,8 @@ deal review, per person and per model.
 **Pipeline insight**
 - **Rotting deals**: a Celery job flags open deals that have sat in one stage longer than
   the pipeline's `rotting_days` (default 14), logs it on the deal's timeline and creates a
-  follow-up task for the owner. Moving or closing the deal clears the flag.
+  follow-up task for the owner. Moving or closing the deal clears the flag and ticks off that
+  task.
   Filter with `GET /deals?rotting=true`.
 - **Kanban board** (`GET /pipelines/{id}/board`): one column per stage with its deals,
   total value, probability-weighted forecast and number of rotting deals
