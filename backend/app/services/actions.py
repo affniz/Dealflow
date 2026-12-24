@@ -10,13 +10,14 @@ Each function checks that `user` may make the change, applies it and commits.
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 from app.api.access import apply_update, check_ref, get_visible, resolve_owner
 from app.core.config import settings
 from app.models import (
     Activity,
     ActivityCreate,
+    ActivityType,
     Company,
     Contact,
     Deal,
@@ -93,10 +94,29 @@ def create_deal(session: Session, user: User, body: DealCreate, via: str | None 
     return _commit(session, deal)
 
 
+def _hand_over_tasks(session: Session, deal: Deal, from_id: int) -> None:
+    """A deal's new owner takes on what the last one still had to do on it: an agent can't work
+    on someone else's activities, and the last owner may not see the deal any more. What's done,
+    notes, and other people's tasks stay with whoever they belong to."""
+    todo = session.exec(
+        select(Activity).where(
+            Activity.deal_id == deal.id,
+            Activity.owner_id == from_id,
+            col(Activity.done).is_(False),
+            Activity.type != ActivityType.note,
+        )
+    ).all()
+    for activity in todo:
+        activity.owner_id = deal.owner_id
+        activity.updated_at = utcnow()
+        session.add(activity)
+
+
 def update_deal(
     session: Session, user: User, deal_id: int, data: dict[str, Any], via: str | None = None
 ) -> Deal:
-    """Partial update. A `stage_id` moves the deal (open deals only) and resets its stage clock."""
+    """Partial update. A `stage_id` moves the deal (open deals only) and resets its stage clock.
+    A new owner also takes on the last one's open tasks on the deal."""
     require_writer(user)
     deal = get_visible(session, Deal, deal_id, user)
     data = dict(data)
@@ -128,6 +148,8 @@ def update_deal(
 
     before = snapshot(deal)
     changed = apply_update(session, deal, user, data)
+    if "owner_id" in changed:
+        _hand_over_tasks(session, deal, before["owner_id"])
     if changed:
         diff = changes(before, snapshot(deal))
         _log(session, deal, user, "updated", via, fields=changed, changes=diff)

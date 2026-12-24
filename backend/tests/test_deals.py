@@ -148,3 +148,38 @@ def test_user_directory_is_readable_by_everyone(client, login):
     entries = client.get(f"{API}/users/directory", headers=viewer).json()
     assert {"owner", "viewer"} <= {e["role"] for e in entries}
     assert all(set(e) == {"id", "name", "role"} for e in entries)  # no emails or flags leak
+
+
+def test_reassigning_a_deal_hands_over_its_open_tasks(client, login, stages):
+    admin, old, new = login(Role.admin), login(Role.agent), login(Role.agent)
+
+    def add(h, **body):
+        r = client.post(f"{API}/activities", headers=h, json={"deal_id": deal["id"], **body})
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    def owner(activity):
+        r = client.get(f"{API}/activities/{activity['id']}", headers=admin)
+        return r.json()["owner_id"]
+
+    old_id = client.get(f"{API}/users/me", headers=old).json()["id"]
+    new_id = client.get(f"{API}/users/me", headers=new).json()["id"]
+    deal = client.post(
+        f"{API}/deals", headers=old, json={"title": "Handed over", "stage_id": stages[0]}
+    ).json()
+    task = add(old, type="task", subject="Send the quote")
+    done = add(old, type="call", subject="Intro call", done=True)
+    note = add(old, type="note", subject="Prefers email")
+    admins = add(admin, type="task", subject="Check the discount")
+    elsewhere = add(old, type="task", subject="Unrelated", deal_id=None)
+
+    r = client.patch(f"{API}/deals/{deal['id']}", headers=admin, json={"owner_id": new_id})
+    assert r.status_code == 200, r.text
+    assert owner(task) == new_id
+    assert owner(done) == owner(note) == owner(elsewhere) == old_id
+    assert owner(admins) not in (old_id, new_id)
+
+    r = client.patch(f"{API}/activities/{task['id']}", headers=new, json={"done": True})
+    assert r.status_code == 200, r.text
+    todo = client.get(f"{API}/activities", headers=old, params={"todo": True}).json()["data"]
+    assert [a["subject"] for a in todo] == ["Unrelated"]
