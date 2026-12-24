@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func
 from sqlmodel import Session, col, or_, select
 
@@ -31,6 +31,7 @@ from app.models import (
     DealEvent,
     DealPublic,
     DealStatus,
+    DealUpdate,
     LostReason,
     Pipeline,
     Role,
@@ -410,10 +411,16 @@ def propose_update_deal(ctx: ToolContext, inp: UpdateDeal) -> Any:
     if inp.value is not None:
         try:
             value = Decimal(inp.value).quantize(Decimal("0.01"))
+            if value.is_nan():
+                raise ToolError("value must be a decimal string like '250000.00'")
         except ArithmeticError:
             raise ToolError("value must be a decimal string like '250000.00'") from None
         if value < 0:
             raise ToolError("value can't be negative")
+        try:
+            DealUpdate(value=value)  # the same limits as the REST API
+        except ValidationError:
+            raise ToolError("value is too large: it can have at most 12 digits") from None
         if value != deal.value:
             params["value"] = str(value)
             parts.append(f"value to {deal.currency} {value:,}")
