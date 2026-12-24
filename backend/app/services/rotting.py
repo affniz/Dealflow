@@ -4,7 +4,8 @@ check_rotting() is idempotent. Each run:
   - flags newly stale deals (sets rotting_since), logs a "rotting" timeline event and
     creates a follow-up task for the deal's owner;
   - clears the flag on deals that are no longer stale (e.g. rotting_days was raised).
-Deals also lose the flag immediately when they move stage or close (see routes/deals.py).
+Deals also lose the flag immediately when they move stage or close (app.services.actions).
+Whenever the flag goes, the follow-up task is marked done: there's nothing left to nudge about.
 """
 
 from dataclasses import dataclass
@@ -23,6 +24,22 @@ AUTO_REMINDER = "auto_reminder"
 class RottingResult:
     flagged: int
     cleared: int
+
+
+def close_reminders(session: Session, deal: Deal) -> None:
+    """Mark the deal's automatic reminders done. Tasks people (or the agents) added stay open.
+    Doesn't commit."""
+    reminders = session.exec(
+        select(Activity).where(
+            Activity.deal_id == deal.id,
+            Activity.via == AUTO_REMINDER,
+            col(Activity.done).is_(False),
+        )
+    ).all()
+    for reminder in reminders:
+        reminder.done = True
+        reminder.done_at = reminder.updated_at = utcnow()
+        session.add(reminder)
 
 
 def _is_stale(now: datetime):  # noqa: ANN202
@@ -80,6 +97,7 @@ def check_rotting(session: Session, now: datetime | None = None) -> RottingResul
     for deal in recovered:
         deal.rotting_since = None
         session.add(deal)
+        close_reminders(session, deal)
 
     session.commit()
     return RottingResult(flagged=len(newly_stale), cleared=len(recovered))

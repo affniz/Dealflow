@@ -64,6 +64,33 @@ def test_moving_or_closing_clears_the_flag(client, login, session, stages):
     assert client.post(f"{API}/deals/{won['id']}/won", headers=h).json()["is_rotting"] is False
 
 
+def test_the_reminder_is_ticked_off_once_the_deal_isnt_stalled(client, login, session, stages):
+    h = login(Role.admin)
+    moved, won, lost, raised = (_deal(client, h, stages[0], title=t) for t in "ABCD")
+    for d in (moved, won, lost, raised):
+        _age(session, d["id"], 20)
+    check_rotting(session)
+    own = {"type": "task", "subject": "Send the contract", "deal_id": won["id"]}
+    client.post(f"{API}/activities", headers=h, json=own)
+
+    def todo():
+        r = client.get(f"{API}/activities", headers=h, params={"todo": True, "sort": "recent"})
+        return sorted(a["subject"] for a in r.json()["data"])
+
+    assert len(todo()) == 5
+    client.patch(f"{API}/deals/{moved['id']}", headers=h, json={"stage_id": stages[1]})
+    client.post(f"{API}/deals/{won['id']}/won", headers=h)
+    reason = client.get(f"{API}/lost-reasons", headers=h).json()[0]["id"]
+    r = client.post(f"{API}/deals/{lost['id']}/lost", headers=h, json={"lost_reason_id": reason})
+    assert r.status_code == 200, r.text
+    assert todo() == ["Send the contract", "Stalled deal: D"]  # a person's own task stays
+
+    pid = _pipeline_id(client, h)
+    client.patch(f"{API}/pipelines/{pid}", headers=h, json={"rotting_days": 30})
+    check_rotting(session)
+    assert todo() == ["Send the contract"]
+
+
 def test_closed_deals_never_rot(client, login, session, stages):
     h = login(Role.agent)
     d = _deal(client, h, stages[0])
