@@ -19,6 +19,7 @@ import type { ActivityPublic, DealEventPublic, TimelineItem } from "@/client/typ
 import { ActivitySheet } from "@/components/activities/ActivitySheet"
 import { ACTIVITY_ICONS } from "@/lib/activities"
 import { DEAL_QUERIES, apiErrorMessage, invalidate } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
 import { useNow } from "@/lib/time"
 import { useToast } from "@/lib/toast"
 import { cn, formatMoney, timeAgo } from "@/lib/utils"
@@ -34,6 +35,7 @@ export function Timeline({
   stageName: (id: unknown) => string
   canWrite: boolean
 }) {
+  const { user } = useAuth()
   const [editing, setEditing] = useState<ActivityPublic | null>(null)
   if (items.length === 0) return <p className="text-sm text-ink-faint">Nothing here yet.</p>
   return (
@@ -52,7 +54,8 @@ export function Timeline({
               key={`a${item.activity.id}`}
               activity={item.activity}
               actor={item.actor?.name}
-              canWrite={canWrite}
+              // an agent sees everything on their deal, but can only change their own activities
+              canWrite={canWrite && (user?.role !== "agent" || item.activity.owner_id === user.id)}
               onOpen={setEditing}
             />
           ) : null,
