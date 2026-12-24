@@ -17,6 +17,10 @@ services:
     envVars:
       - key: SECRET_KEY
         generateValue: true
+      # Render's web services sit behind Cloudflare, which overwrites this header on every
+      # request (visitors can add to X-Forwarded-For); the sign-in limits count by it
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
       - key: FIRST_OWNER_EMAIL
         value: owner@example.com
       - key: FIRST_OWNER_PASSWORD # the owner account's password; see it under Environment

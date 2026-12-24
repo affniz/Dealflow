@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     LOGIN_WINDOW_MINUTES: int = 15
     LOGIN_MAX_FAILURES: int = 5
     LOGIN_MAX_FAILURES_PER_IP: int = 30
+    # A header holding the visitor's address, for hosts behind a public proxy such as Cloudflare
+    # (render.yaml sets CF-Connecting-IP). Only set one that the proxy always overwrites:
+    # otherwise visitors could write it themselves and dodge the limits above.
+    CLIENT_IP_HEADER: str | None = None
 
     # Password reset emails (app.services.password_reset). Without SMTP, people get a reset
     # link from an admin instead; while developing, the link is written to the API's log.
